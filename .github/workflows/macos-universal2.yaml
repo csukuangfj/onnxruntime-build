@@ -110,58 +110,171 @@ jobs:
         if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
+          set -euo pipefail
+
           export CMAKE_CXX_COMPILER_LAUNCHER=ccache
           export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
           cmake --version
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
 
-          export CMAKE_OPTIONS="-Donnxruntime_USE_COREML=OFF -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64' --compile-no-warning-as-error -Donnxruntime_BUILD_UNIT_TESTS=OFF -DONNX_CUSTOM_PROTOC_EXECUTABLE=$GITHUB_WORKSPACE/bin/protoc"
-          ./build-static_lib.sh
+          # Build arm64 and x86_64 in separate single-arch CMake runs and
+          # combine them with lipo -create. ONNX Runtime disables cpuinfo when
+          # CMAKE_OSX_ARCHITECTURES has more than one value, which disables
+          # ARM64 ISA detection (e.g. UDOT/SDOT) on Apple Silicon.
+          for arch in arm64 x86_64; do
+            echo "=== Building $arch ==="
+            # Reset local patches applied by build-static_lib.sh so its
+            # submodule update succeeds on subsequent iterations.
+            git -C onnxruntime checkout -- .
+            rm -f onnxruntime/cmake/onnxruntime.cmake.bak
+
+            skip_test=0
+            if [[ "$arch" != "$(uname -m)" ]]; then
+              skip_test=1
+            fi
+
+            BUILD_DIR="build/static_lib-${arch}" \
+            OUTPUT_DIR="output/static_lib-${arch}" \
+            SKIP_TEST="$skip_test" \
+            CMAKE_OPTIONS="-Donnxruntime_USE_COREML=OFF -DCMAKE_OSX_ARCHITECTURES=${arch} --compile-no-warning-as-error -Donnxruntime_BUILD_UNIT_TESTS=OFF -DONNX_CUSTOM_PROTOC_EXECUTABLE=$GITHUB_WORKSPACE/bin/protoc" \
+              ./build-static_lib.sh
+          done
 
       - name: Collect result
         if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          ls -lh output/static_lib/
-          ls -lh output/static_lib/include
-          ls -lh output/static_lib/lib
+          set -euo pipefail
 
-          cp -v onnxruntime/include/onnxruntime/core/providers/coreml/coreml_provider_factory.h output/static_lib/include
+          diff -rq output/static_lib-arm64/include output/static_lib-x86_64/include
 
           dst=onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}
-          mkdir $dst
-          mv -v output/static_lib/* $dst
+          mkdir -p "$dst/lib" "$dst/include"
 
-          zip -r ${dst}.zip $dst/
-          ls -lh $dst.zip
+          lipo -create \
+            output/static_lib-arm64/lib/libonnxruntime.a \
+            output/static_lib-x86_64/lib/libonnxruntime.a \
+            -output "$dst/lib/libonnxruntime.a"
+
+          cp -a output/static_lib-arm64/include/. "$dst/include/"
+          cp -v onnxruntime/include/onnxruntime/core/providers/coreml/coreml_provider_factory.h "$dst/include"
+
+          lipo -info "$dst/lib/libonnxruntime.a"
+          ls -lh "$dst/lib/libonnxruntime.a"
+          ls -lh "$dst/include"
+
+          zip -r "${dst}.zip" "$dst/"
+          ls -lh "${dst}.zip"
+
+      - name: Verify universal2 architectures and cpuinfo
+        if: steps.cache-build-result.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          dst=onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}
+          lib=$dst/lib/libonnxruntime.a
+
+          archs=$(lipo -archs "$lib")
+          echo "Architectures: $archs"
+          for arch in arm64 x86_64; do
+            if ! grep -qw "$arch" <<< "$archs"; then
+              echo "FAILED: missing $arch slice in $lib"
+              exit 1
+            fi
+          done
+
+          for arch in arm64 x86_64; do
+            thin="/tmp/libonnxruntime_${arch}.a"
+            lipo "$lib" -thin "$arch" -output "$thin"
+
+            cpuinfo_count=$(nm "$thin" 2>/dev/null | grep -c cpuinfo_initialize || true)
+            echo "$arch cpuinfo_initialize count: $cpuinfo_count"
+            if [[ "$cpuinfo_count" -eq 0 ]]; then
+              echo "FAILED: $arch slice is missing cpuinfo_initialize"
+              exit 1
+            fi
+
+            if [[ "$arch" == "arm64" ]]; then
+              dotprod_count=$(strings "$thin" | grep -c hw.optional.arm.FEAT_DotProd || true)
+              echo "arm64 hw.optional.arm.FEAT_DotProd count: $dotprod_count"
+              if [[ "$dotprod_count" -eq 0 ]]; then
+                echo "FAILED: arm64 slice is missing hw.optional.arm.FEAT_DotProd"
+                exit 1
+              fi
+            else
+              x86_mach_count=$(nm "$thin" 2>/dev/null | grep -c cpuinfo_x86_mach_init || true)
+              echo "x86_64 cpuinfo_x86_mach_init count: $x86_mach_count"
+              if [[ "$x86_mach_count" -eq 0 ]]; then
+                echo "FAILED: x86_64 slice is missing cpuinfo_x86_mach_init"
+                exit 1
+              fi
+            fi
+
+            rm -f "$thin"
+          done
+
+          echo "PASSED"
 
       - name: Verify deployment target
         if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
+          set -euo pipefail
+
           dst=onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}
           lib=$dst/lib/libonnxruntime.a
 
-          echo "Checking minos of $lib"
-          otool_output=$(otool -l $lib)
-          echo "$otool_output" | grep -E -A4 '(LC_VERSION_MIN_MACOSX|LC_BUILD_VERSION)' | head -20 || true
+          # CMAKE_OSX_DEPLOYMENT_TARGET is set to 10.15 in CMakeLists.txt;
+          # arm64 clamps deployment target to 11.0 while x86_64 stays 10.15.
+          for spec in "x86_64:10.15" "arm64:11.0"; do
+            arch="${spec%%:*}"
+            expected="${spec##*:}"
 
-          # Static libs may contain multiple architectures
-          failed=0
-          while read -r minos; do
-            echo "minos: $minos"
-            # CMAKE_OSX_DEPLOYMENT_TARGET is set to 10.15 in CMakeLists.txt
-            if [[ "$minos" != "10.15" && "$minos" != "11.0" ]]; then
-              echo "FAILED: expected minos 10.15 or 11.0, got $minos"
-              failed=1
+            echo "Checking minos of $lib ($arch, expected $expected)"
+            otool_output=$(otool -arch "$arch" -l "$lib")
+            echo "$otool_output" | grep -E -A4 '(LC_VERSION_MIN_MACOSX|LC_BUILD_VERSION)' | head -10 || true
+
+            failed=0
+            count=0
+            while read -r minos; do
+              [[ -z "$minos" ]] && continue
+              count=$((count + 1))
+              echo "$arch minos: $minos"
+              if [[ "$minos" != "$expected" ]]; then
+                echo "FAILED: expected $arch minos $expected, got $minos"
+                failed=1
+              fi
+            done < <(echo "$otool_output" | grep -E -A4 'LC_BUILD_VERSION' | grep minos | awk '{print $2}' | sort -u)
+
+            if [[ $count -eq 0 ]]; then
+              echo "FAILED: no LC_BUILD_VERSION minos entries found for $arch"
+              exit 1
             fi
-          done < <(echo "$otool_output" | grep -E -A4 'LC_BUILD_VERSION' | grep minos | awk '{print $2}')
 
-          if [[ $failed -eq 0 ]]; then
-            echo "PASSED"
-          else
-            exit 1
-          fi
+            if [[ $failed -ne 0 ]]; then
+              exit 1
+            fi
+          done
+
+          echo "PASSED"
+
+      - name: Test universal2 static library
+        if: steps.cache-build-result.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          dst=onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}
+          cmake \
+            -S static_lib/tests \
+            -B build/tests-universal2 \
+            -D CMAKE_BUILD_TYPE=Release \
+            -D CMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -D ONNXRUNTIME_INCLUDE_DIR="$PWD/$dst/include" \
+            -D ONNXRUNTIME_LIB_DIR="$PWD/$dst/lib"
+          cmake --build build/tests-universal2 --config Release
+          lipo -info build/tests-universal2/test_onnxruntime
+          ctest --test-dir build/tests-universal2 --build-config Release --verbose --no-tests=error
 
       - name: Upload v${{ env.ONNXRUNTIME_VERSION }}
         if: steps.cache-build-result.outputs.cache-hit != 'true'
