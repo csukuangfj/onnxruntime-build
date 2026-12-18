@@ -164,6 +164,20 @@ jobs:
             exit 1
           fi
 
+      - name: Verify x86_64 cpuinfo support
+        if: steps.cache-build-result.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dst=onnxruntime-osx-x86_64-static_lib-${ONNXRUNTIME_VERSION}
+          lib=$dst/lib/libonnxruntime.a
+          cpuinfo_count=$(nm "$lib" 2>/dev/null | grep -c cpuinfo_initialize || true)
+          x86_mach_count=$(nm "$lib" 2>/dev/null | grep -c cpuinfo_x86_mach_init || true)
+          echo "cpuinfo_initialize count: $cpuinfo_count"
+          echo "cpuinfo_x86_mach_init count: $x86_mach_count"
+          test "$cpuinfo_count" -gt 0
+          test "$x86_mach_count" -gt 0
+
       - name: Upload v${{ env.ONNXRUNTIME_VERSION }}
         if: steps.cache-build-result.outputs.cache-hit != 'true'
         uses: svenstaro/upload-release-action@v2

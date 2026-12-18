@@ -163,6 +163,20 @@ jobs:
             exit 1
           fi
 
+      - name: Verify arm64 cpuinfo support
+        if: steps.cache-build-result.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dst=onnxruntime-osx-arm64-static_lib-${ONNXRUNTIME_VERSION}
+          lib=$dst/lib/libonnxruntime.a
+          cpuinfo_count=$(nm "$lib" 2>/dev/null | grep -c cpuinfo_initialize || true)
+          dotprod_count=$(strings "$lib" | grep -c hw.optional.arm.FEAT_DotProd || true)
+          echo "cpuinfo_initialize count: $cpuinfo_count"
+          echo "hw.optional.arm.FEAT_DotProd count: $dotprod_count"
+          test "$cpuinfo_count" -gt 0
+          test "$dotprod_count" -gt 0
+
       - name: Upload v${{ env.ONNXRUNTIME_VERSION }}
         if: steps.cache-build-result.outputs.cache-hit != 'true'
         uses: svenstaro/upload-release-action@v2

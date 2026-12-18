@@ -1,9 +1,6 @@
 name: macos-universal2
 
 on:
-  push:
-    branches:
-      - release-v1.32.0
   workflow_dispatch:
     inputs:
       version:
@@ -15,167 +12,112 @@ permissions:
 
 env:
   ONNXRUNTIME_VERSION:
-    |- # Enter release tag name or version name in workflow_dispatch. Appropriate version if not specified
-    ${{ github.event.release.tag_name || github.event.inputs.version || '1.32.0' }}
+    |- # Enter release tag name or version name in workflow_dispatch.
+    ${{ github.event.inputs.version || '1.32.0' }}
 
 jobs:
   macos_universal2:
-    name: Build onnxruntime lib for macOS universal2 on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest]
-        python-version: ["3.10"]
+    name: Build onnxruntime universal2 from published slices
+    runs-on: macos-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Cache build result for ${{ env.ONNXRUNTIME_VERSION }}
-        id: cache-build-result
-        uses: actions/cache@v4
-        with:
-          path: onnxruntime-osx-universal2-${{ env.ONNXRUNTIME_VERSION }}
-          key: onnxruntime-osx-universal2-${{ env.ONNXRUNTIME_VERSION }}-cache-v1
-
-      - name: ccache
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          key: ${{ matrix.os }}-universal2
-
-      - name: Update ONNX Runtime
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
-        run: |
-          echo $ONNXRUNTIME_VERSION > ONNXRUNTIME_VERSION
-          git submodule update --init --depth=1 onnxruntime
-          cd onnxruntime
-          git fetch origin tag v$ONNXRUNTIME_VERSION
-          git checkout v$ONNXRUNTIME_VERSION
-
-      - name: Download protoc
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
+      - name: Download arm64 and x86_64 static libraries
         shell: bash
         run: |
-          # see ./cmake/deps.txt
-          if [[ ${{ env.ONNXRUNTIME_VERSION }} =~ 1.14.[0-9] ]]; then
-            wget https://github.com/protocolbuffers/protobuf/releases/download/v3.20.3/protoc-3.20.3-osx-x86_64.zip
-            unzip protoc-3.20.3-osx-x86_64.zip
-          elif [[ ${{ env.ONNXRUNTIME_VERSION }} =~ 1.1[56789].[0-9] || ${{ env.ONNXRUNTIME_VERSION }} =~ 1.2[0-9].[0-9] ]]; then
-            wget https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protoc-21.12-osx-universal_binary.zip
-            unzip protoc-21.12-osx-universal_binary.zip
-          elif [[ ${{ env.ONNXRUNTIME_VERSION }} =~ 1.[3-9][0-9].[0-9] ]]; then
-            wget https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protoc-33.6-osx-universal_binary.zip
-            unzip protoc-33.6-osx-universal_binary.zip
-          else
-            echo "Unsupported version ${{ env.ONNXRUNTIME_VERSION }}"
-            exit 1
-          fi
-          rm -fv protoc*.zip
+          set -euo pipefail
+          base_url="https://github.com/csukuangfj/onnxruntime-libs/releases/download/v${ONNXRUNTIME_VERSION}"
+          arm_name="onnxruntime-osx-arm64-static_lib-${ONNXRUNTIME_VERSION}.zip"
+          x64_name="onnxruntime-osx-x86_64-static_lib-${ONNXRUNTIME_VERSION}.zip"
+          curl --fail --location --retry 3 --output "$arm_name" "$base_url/$arm_name"
+          curl --fail --location --retry 3 --output "$x64_name" "$base_url/$x64_name"
+          unzip -q "$arm_name" -d inputs
+          unzip -q "$x64_name" -d inputs
+          arm_dir="inputs/onnxruntime-osx-arm64-static_lib-${ONNXRUNTIME_VERSION}"
+          x64_dir="inputs/onnxruntime-osx-x86_64-static_lib-${ONNXRUNTIME_VERSION}"
+          test -f "$arm_dir/lib/libonnxruntime.a"
+          test -f "$x64_dir/lib/libonnxruntime.a"
+          diff -rq "$arm_dir/include" "$x64_dir/include"
 
-          ./bin/protoc --version
-
-      - name: Set environment variable
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
+      - name: Combine slices
         shell: bash
         run: |
-          echo "$GITHUB_WORKSPACE/bin"  >> "$GITHUB_PATH"
+          set -euo pipefail
+          arm_dir="inputs/onnxruntime-osx-arm64-static_lib-${ONNXRUNTIME_VERSION}"
+          x64_dir="inputs/onnxruntime-osx-x86_64-static_lib-${ONNXRUNTIME_VERSION}"
+          dst="onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}"
+          mkdir -p "$dst/lib" "$dst/include"
+          lipo -create "$arm_dir/lib/libonnxruntime.a" "$x64_dir/lib/libonnxruntime.a" -output "$dst/lib/libonnxruntime.a"
+          cp -a "$arm_dir/include/." "$dst/include/"
+          lipo -info "$dst/lib/libonnxruntime.a"
+          zip -q -r "${dst}.zip" "$dst/"
 
-      - name: Display protoc info for ${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
+      - name: Verify universal2 architectures and cpuinfo
         shell: bash
         run: |
-          protoc --version
-
-      - name: Show current directory
-        shell: bash
-        run: |
-          ls -lh
-          echo $PWD
-
-      - name: Install dependencies
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          # python3 -m pip install cmake
-          cmake --version
-
-      - name: Build onnxruntime for macOS universal2
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          export CMAKE_CXX_COMPILER_LAUNCHER=ccache
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
-          cmake --version
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
-
-          export CMAKE_OPTIONS="-Donnxruntime_USE_COREML=OFF -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64' --compile-no-warning-as-error -Donnxruntime_BUILD_UNIT_TESTS=OFF -DONNX_CUSTOM_PROTOC_EXECUTABLE=$GITHUB_WORKSPACE/bin/protoc"
-          ./build-static_lib.sh
-
-      - name: Collect result
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          ls -lh output/static_lib/
-          ls -lh output/static_lib/include
-          ls -lh output/static_lib/lib
-
-          cp -v onnxruntime/include/onnxruntime/core/providers/coreml/coreml_provider_factory.h output/static_lib/include
-
-          dst=onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}
-          mkdir $dst
-          mv -v output/static_lib/* $dst
-
-          zip -r ${dst}.zip $dst/
-          ls -lh $dst.zip
-
-      - name: Verify deployment target
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          dst=onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}
-          lib=$dst/lib/libonnxruntime.a
-
-          echo "Checking minos of $lib"
-          otool_output=$(otool -l $lib)
-          echo "$otool_output" | grep -E -A4 '(LC_VERSION_MIN_MACOSX|LC_BUILD_VERSION)' | head -20 || true
-
-          # Static libs may contain multiple architectures
-          failed=0
-          while read -r minos; do
-            echo "minos: $minos"
-            # CMAKE_OSX_DEPLOYMENT_TARGET is set to 10.15 in CMakeLists.txt
-            if [[ "$minos" != "10.15" && "$minos" != "11.0" ]]; then
-              echo "FAILED: expected minos 10.15 or 11.0, got $minos"
-              failed=1
+          set -euo pipefail
+          dst="onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}"
+          lib="$dst/lib/libonnxruntime.a"
+          archs=$(lipo -archs "$lib")
+          echo "Architectures: $archs"
+          for arch in arm64 x86_64; do
+            grep -qw "$arch" <<< "$archs"
+            thin="/tmp/libonnxruntime_${arch}.a"
+            lipo "$lib" -thin "$arch" -output "$thin"
+            cpuinfo_count=$(nm "$thin" 2>/dev/null | grep -c cpuinfo_initialize || true)
+            echo "$arch cpuinfo_initialize count: $cpuinfo_count"
+            test "$cpuinfo_count" -gt 0
+            if [[ "$arch" == arm64 ]]; then
+              dotprod_count=$(strings "$thin" | grep -c hw.optional.arm.FEAT_DotProd || true)
+              echo "arm64 hw.optional.arm.FEAT_DotProd count: $dotprod_count"
+              test "$dotprod_count" -gt 0
+            else
+              x86_mach_count=$(nm "$thin" 2>/dev/null | grep -c cpuinfo_x86_mach_init || true)
+              echo "x86_64 cpuinfo_x86_mach_init count: $x86_mach_count"
+              test "$x86_mach_count" -gt 0
             fi
-          done < <(echo "$otool_output" | grep -E -A4 'LC_BUILD_VERSION' | grep minos | awk '{print $2}')
+          done
 
-          if [[ $failed -eq 0 ]]; then
-            echo "PASSED"
-          else
-            exit 1
-          fi
+      - name: Verify deployment targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          lib="onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}/lib/libonnxruntime.a"
+          for spec in "x86_64:10.15" "arm64:11.0"; do
+            arch="${spec%%:*}"
+            expected="${spec##*:}"
+            output=$(otool -arch "$arch" -l "$lib")
+            minos_values=$(grep -E -A4 'LC_BUILD_VERSION' <<< "$output" | grep minos | awk '{print $2}' | sort -u || true)
+            test -n "$minos_values"
+            while read -r minos; do
+              echo "$arch minos: $minos"
+              test "$minos" = "$expected"
+            done <<< "$minos_values"
+          done
+
+      - name: Test universal2 static library
+        shell: bash
+        run: |
+          set -euo pipefail
+          dst="onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}"
+          cmake -S static_lib/tests -B build/tests-universal2 -D CMAKE_BUILD_TYPE=Release -D CMAKE_OSX_ARCHITECTURES="arm64;x86_64" -D ONNXRUNTIME_INCLUDE_DIR="$PWD/$dst/include" -D ONNXRUNTIME_LIB_DIR="$PWD/$dst/lib"
+          cmake --build build/tests-universal2 --config Release
+          lipo -info build/tests-universal2/test_onnxruntime
+          ctest --test-dir build/tests-universal2 --build-config Release --verbose --no-tests=error
 
       - name: Upload v${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           file_glob: true
-          file: "./*.zip"
+          file: "./onnxruntime-osx-universal2-static_lib-${{ env.ONNXRUNTIME_VERSION }}.zip"
           overwrite: true
           repo_name: csukuangfj/onnxruntime-libs
           repo_token: ${{ secrets.UPLOAD_GH_SHERPA_ONNX_TOKEN }}
           tag: v${{ env.ONNXRUNTIME_VERSION }}
 
       - name: Publish to huggingface
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         uses: nick-fields/retry@v2
@@ -184,32 +126,22 @@ jobs:
           timeout_seconds: 200
           shell: bash
           command: |
+            set -euo pipefail
             git config --global user.email "csukuangfj@gmail.com"
             git config --global user.name "Fangjun Kuang"
-
-            rm -rf huggingface
             export GIT_LFS_SKIP_SMUDGE=1
             export GIT_CLONE_PROTECTION_ACTIVE=false
-
-            ls -lh
-
             git clone https://huggingface.co/csukuangfj2/onnxruntime-libs huggingface
             cd huggingface
             git pull
-
-            name=onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}.zip
-            version=${{ env.ONNXRUNTIME_VERSION }}
-            mkdir -p $version
-
-            cp -v ../$name $version/
-
-            git status
+            name="onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}.zip"
+            mkdir -p "${ONNXRUNTIME_VERSION}"
+            cp -v "../$name" "${ONNXRUNTIME_VERSION}/"
             git add .
             git commit -m "add $name"
-            git push https://csukuangfj2:$HF_TOKEN@huggingface.co/csukuangfj2/onnxruntime-libs main
+            git push https://*********************@huggingface.co/csukuangfj2/onnxruntime-libs main
 
       - uses: actions/upload-artifact@v4
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         with:
           name: onnxruntime-osx-universal2-static_lib-${{ env.ONNXRUNTIME_VERSION }}
           path: onnxruntime-osx-universal2-static_lib*
