@@ -72,6 +72,75 @@ with open('cmake/onnxruntime_mlas.cmake', 'w') as f:
       echo "✅ Patched $MLAS_CMAKE to clear x86 flags on sqnbitgemm_kernel_avx512_2bit.cpp for arm64."
     fi
 
+    # Apple libc++ only provides floating-point std::to_chars from macOS 13.3.
+    # ONNX 1.23 uses it unconditionally, so compiling with an older deployment
+    # target (10.15 for x86_64 and 11.0 for arm64) fails with an availability
+    # error. Keep the low deployment target and make ONNX use a locale-neutral
+    # stream fallback for floating-point values on older Apple platforms.
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      ONNX_PRINTER="cmake/external/onnx/onnx/defs/printer.cc"
+      if [ -f "$ONNX_PRINTER" ]; then
+        python3 - "$ONNX_PRINTER" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+with open(path) as f:
+    content = f.read()
+
+if "kHasFloatingPointToChars" not in content:
+    content = content.replace(
+        "#include <iomanip>\n",
+        "#include <iomanip>\n#include <limits>\n#include <locale>\n#include <sstream>\n",
+        1,
+    )
+    pattern = re.compile(
+        r"// Format numbers with std::to_chars: locale-independent and, for floating\n"
+        r"// point, the shortest form that round-trips through the parser\.\n"
+        r"template <typename T>\n"
+        r"void PrintNumber\(std::ostream& os, T value\) \{.*?\n\}",
+        re.DOTALL,
+    )
+    replacement = r'''// Apple's libc++ only provides floating-point to_chars from macOS 13.3
+#if defined(__APPLE__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && \
+    __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 130300
+constexpr bool kHasFloatingPointToChars = false;
+#else
+constexpr bool kHasFloatingPointToChars = true;
+#endif
+
+// Format numbers with std::to_chars where the deployment target provides it.
+// Older Apple platforms use a classic-locale stream with enough precision to
+// round-trip, avoiding libc++'s unavailable floating-point to_chars overload.
+template <typename T>
+void PrintNumber(std::ostream& os, T value) {
+  if constexpr (std::is_floating_point_v<T>) {
+    if (std::isnan(value)) {
+      os << (std::signbit(value) ? "-nan" : "nan");
+      return;
+    }
+  }
+  if constexpr (std::is_floating_point_v<T> && !kHasFloatingPointToChars) {
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << std::setprecision(std::numeric_limits<T>::max_digits10) << value;
+    os << stream.str();
+  } else {
+    std::array<char, 32> buf{};
+    const auto res = std::to_chars(buf.data(), buf.data() + buf.size(), value);
+    os.write(buf.data(), res.ptr - buf.data());
+  }
+}'''
+    updated, count = pattern.subn(replacement, content, count=1)
+    if count != 1:
+        raise SystemExit(f"could not patch ONNX printer: {path}")
+    with open(path, "w") as f:
+        f.write(updated)
+PY
+        echo "✅ Patched ONNX printer for Apple deployment targets below macOS 13.3."
+      fi
+    fi
+
       # The following if has been moved to CMakeLists.txt
       # See also
       # https://github.com/supertone-inc/onnxruntime-build/commit/0ed115ff1d26c3d1b5cb641634c277d190442c1e
