@@ -49,21 +49,7 @@ jobs:
         shell: pwsh
         run: choco install unzip -y --no-progress
 
-      - name: Cache build result for ${{ env.ONNXRUNTIME_VERSION }}
-        id: cache-build-result
-        uses: actions/cache@v4
-        with:
-          path: onnxruntime-win-arm64-static_lib-static-CRT-${{ matrix.use_static_crt }}-${{ matrix.build_type }}-${{ env.ONNXRUNTIME_VERSION }}
-          key: onnxruntime-win-arm64-static-CRT-${{ matrix.use_static_crt }}-${{ matrix.build_type }}-${{ env.ONNXRUNTIME_VERSION }}-cache-v1
-
-      - name: ccache
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          key: ${{ matrix.os }}-arm64
-
       - name: Update ONNX Runtime
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           echo ${{ env.ONNXRUNTIME_VERSION }} > ONNXRUNTIME_VERSION
@@ -79,7 +65,6 @@ jobs:
           fi
 
       - name: Download protoc
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           # see ./cmake/deps.txt
@@ -103,13 +88,11 @@ jobs:
           ./bin/protoc --version
 
       - name: Set environment variable
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           echo "$GITHUB_WORKSPACE/bin"  >> "$GITHUB_PATH"
 
       - name: Display protoc info for ${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           protoc --version
@@ -121,20 +104,15 @@ jobs:
           echo $PWD
 
       - name: Install dependencies
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           python3 -m pip install cmake
           cmake --version
 
       - name: Build onnxruntime for Windows arm64
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          export CMAKE_CXX_COMPILER_LAUNCHER=ccache
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
           cmake --version
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
           export CMAKE_BUILD_TYPE=${{ matrix.build_type }}
 
           # export CMAKE_OPTIONS='-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug> -DONNX_USE_MSVC_STATIC_RUNTIME=ON -Dprotobuf_MSVC_STATIC_RUNTIME=ON -Dgtest_force_shared_crt=OFF -A Win32 -Donnxruntime_BUILD_UNIT_TESTS=OFF -DONNX_CUSTOM_PROTOC_EXECUTABLE=$GITHUB_WORKSPACE/bin/protoc'
@@ -151,7 +129,6 @@ jobs:
           ./build-static_lib.sh
 
       - name: Collect result
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           ls -lh output/static_lib/
@@ -194,7 +171,6 @@ jobs:
           tag: v${{ env.ONNXRUNTIME_VERSION }}
 
       - name: Publish to huggingface
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         uses: nick-fields/retry@v2
@@ -233,7 +209,6 @@ jobs:
             git push https://csukuangfj2:$HF_TOKEN@huggingface.co/csukuangfj2/onnxruntime-libs main
 
       - uses: actions/upload-artifact@v4
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         with:
           name: onnxruntime-win-arm64-static_lib-static-CRT-${{ matrix.use_static_crt }}-${{ matrix.build_type }}
           path: onnxruntime-win-arm64-static_lib*.tar.bz2

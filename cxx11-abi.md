@@ -27,9 +27,9 @@ The same convention is used for AArch64 glibc 2.17 artifacts. Cache keys,
 build directories, release assets, Hugging Face files, and GitHub Actions
 artifact names must all use the same suffix.
 
-The glibc 2.24 and 2.28 workflows currently publish one stock-GCC build with
-the C++11 ABI. Their names may omit the suffix when there is only one variant;
-the build configuration and validation still determine the actual ABI.
+The glibc 2.24 and 2.28 workflows publish both ABI variants with the same
+suffix convention. Stock GCC honors the explicit `_GLIBCXX_USE_CXX11_ABI=0` or
+`1` setting in these workflows.
 
 The macOS artifacts do not use `_GLIBCXX_USE_CXX11_ABI`; Apple Clang uses
 libc++, so the Linux suffix convention does not apply to them. The universal2

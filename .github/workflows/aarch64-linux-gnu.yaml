@@ -39,21 +39,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Cache build result for ${{ env.ONNXRUNTIME_VERSION }}
-        id: cache-build-result
-        uses: actions/cache@v2
-        with:
-          path: onnxruntime-linux-aarch64-${{ env.ONNXRUNTIME_VERSION }}${{ matrix.cxx11_abi == 1 && '-cxx11-abi' || '' }}
-          key: onnxruntime-linux-aarch64-${{ env.ONNXRUNTIME_VERSION }}-cache-v1${{ matrix.cxx11_abi == 1 && '-cxx11-abi' || '' }}
-
-      - name: ccache
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          key: ${{ matrix.os }}-aarch64
-
       - name: Update ONNX Runtime
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         run: |
           echo $ONNXRUNTIME_VERSION > ONNXRUNTIME_VERSION
           git submodule update --init --depth=1 onnxruntime
@@ -61,16 +47,7 @@ jobs:
           git fetch origin tag v$ONNXRUNTIME_VERSION
           git checkout v$ONNXRUNTIME_VERSION
 
-      - name: cache-toolchain
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
-        id: cache-toolchain
-        uses: actions/cache@v3
-        with:
-          path: toolchain
-          key: gcc-arm-9.2-2019.12-x86_64-aarch64-none-linux-gnu.tar.xz
-
       - name: Download toolchain
-        if: steps.cache-toolchain.outputs.cache-hit != 'true' && steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           # wget wget https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu-a/9.2-2019.12/binrel/gcc-arm-9.2-2019.12-x86_64-aarch64-none-linux-gnu.tar.xz
@@ -80,7 +57,6 @@ jobs:
           tar xf ./gcc-arm-9.2-2019.12-x86_64-aarch64-none-linux-gnu.tar.xz --strip-components 1 -C $GITHUB_WORKSPACE/toolchain
 
       - name: Download protoc
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           # see ./cmake/deps.txt
@@ -102,7 +78,6 @@ jobs:
           ./bin/protoc --version
 
       - name: Set environment variable
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           echo "$GITHUB_WORKSPACE/toolchain/bin"  >> "$GITHUB_PATH"
@@ -113,14 +88,12 @@ jobs:
           echo "CXX=aarch64-none-linux-gnu-g++" >> "$GITHUB_ENV"
 
       - name: Display toolchain info
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           ls -lh $GITHUB_WORKSPACE/toolchain/bin
           aarch64-none-linux-gnu-gcc --version
 
       - name: Display protoc info for ${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           protoc --version
@@ -132,7 +105,6 @@ jobs:
           echo $PWD
 
       - name: Install dependencies
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           sudo apt-get update
@@ -141,13 +113,9 @@ jobs:
           cmake --version
 
       - name: Build onnxruntime for aarch64
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          export CMAKE_CXX_COMPILER_LAUNCHER=ccache
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
           cmake --version
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
 
           export CXX11_ABI=${{ matrix.cxx11_abi }}
           export CMAKE_OPTIONS="-DCMAKE_TOOLCHAIN_FILE=$GITHUB_WORKSPACE/aarch64-linux-gnu.toolchain.cmake -Donnxruntime_CROSS_COMPILING=ON --compile-no-warning-as-error -Donnxruntime_BUILD_UNIT_TESTS=OFF -DONNX_CUSTOM_PROTOC_EXECUTABLE=$GITHUB_WORKSPACE/bin/protoc"
@@ -155,7 +123,6 @@ jobs:
           ./build-static_lib.sh
 
       - name: Collect result
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           ls -lh output/static_lib/
@@ -171,7 +138,6 @@ jobs:
           ls -lh
 
       - name: Check _GLIBCXX_USE_CXX11_ABI before upload
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -229,7 +195,6 @@ jobs:
           echo "OK: $dir is _GLIBCXX_USE_CXX11_ABI=$abi"
 
       - name: Upload v${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           file_glob: true
@@ -240,7 +205,6 @@ jobs:
           tag: v${{ env.ONNXRUNTIME_VERSION }}
 
       - name: Publish to huggingface
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         uses: nick-fields/retry@v2
@@ -272,7 +236,6 @@ jobs:
             git push https://csukuangfj2:$HF_TOKEN@huggingface.co/csukuangfj2/onnxruntime-libs main
 
       - uses: actions/upload-artifact@v3
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         with:
           name: onnxruntime-linux-aarch64-static_lib-${{ env.ONNXRUNTIME_VERSION }}${{ matrix.cxx11_abi == 1 && '-cxx11-abi' || '' }}
           path: onnxruntime-linux-aarch64-static_lib*

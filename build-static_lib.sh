@@ -72,14 +72,62 @@ with open('cmake/onnxruntime_mlas.cmake', 'w') as f:
       echo "✅ Patched $MLAS_CMAKE to clear x86 flags on sqnbitgemm_kernel_avx512_2bit.cpp for arm64."
     fi
 
-    # Apple libc++ only provides floating-point std::to_chars from macOS 13.3.
-    # ONNX 1.23 uses it unconditionally, so compiling with an older deployment
-    # target (10.15 for x86_64 and 11.0 for arm64) fails with an availability
-    # error. Keep the low deployment target and make ONNX use a locale-neutral
-    # stream fallback for floating-point values on older Apple platforms.
-    if [[ "$(uname -s)" == "Darwin" ]]; then
-      ONNX_PRINTER="cmake/external/onnx/onnx/defs/printer.cc"
-      if [ -f "$ONNX_PRINTER" ]; then
+      # The following if has been moved to CMakeLists.txt
+      # See also
+      # https://github.com/supertone-inc/onnxruntime-build/commit/0ed115ff1d26c3d1b5cb641634c277d190442c1e
+#     if [[ "$CMAKE_OPTIONS" =~ "-DCMAKE_OSX_ARCHITECTURES" ]]; then
+#       MLAS_CMAKE_FILE="cmake/onnxruntime_mlas.cmake"
+#
+#       cat <<'EOF' >> "$MLAS_CMAKE_FILE"
+# # --- PATCH: Export multi-arch MLAS targets for static builds ---
+# if(ONNXRUNTIME_MLAS_MULTI_ARCH AND NOT onnxruntime_BUILD_SHARED_LIB)
+#     if(TARGET onnxruntime_mlas_arm64)
+#         install(TARGETS onnxruntime_mlas_arm64
+#                 EXPORT ${PROJECT_NAME}Targets
+#                 ARCHIVE   DESTINATION ${CMAKE_INSTALL_LIBDIR}
+#                 LIBRARY   DESTINATION ${CMAKE_INSTALL_LIBDIR}
+#                 RUNTIME   DESTINATION ${CMAKE_INSTALL_BINDIR})
+#     endif()
+#     if(TARGET onnxruntime_mlas_x86_64)
+#         install(TARGETS onnxruntime_mlas_x86_64
+#                 EXPORT ${PROJECT_NAME}Targets
+#                 ARCHIVE   DESTINATION ${CMAKE_INSTALL_LIBDIR}
+#                 LIBRARY   DESTINATION ${CMAKE_INSTALL_LIBDIR}
+#                 RUNTIME   DESTINATION ${CMAKE_INSTALL_BINDIR})
+#     endif()
+# endif()
+# # --- END PATCH ---
+# EOF
+#
+#       echo "✅ Patched $MLAS_CMAKE_FILE to export multi-arch MLAS targets."
+#     fi
+    git diff .
+)
+
+echo "pwd: $PWD"
+ls -lh
+
+
+
+cmake \
+    -S $SOURCE_DIR \
+    -B $BUILD_DIR \
+    -D CMAKE_BUILD_TYPE=$CMAKE_BUILD_TYPE \
+    -D CMAKE_CONFIGURATION_TYPES=$CMAKE_BUILD_TYPE \
+    -D CMAKE_INSTALL_PREFIX=$OUTPUT_DIR \
+    -D ONNXRUNTIME_SOURCE_DIR=$(pwd)/$ONNXRUNTIME_SOURCE_DIR \
+    -D CXX11_ABI=$CXX11_ABI \
+    --compile-no-warning-as-error \
+    $CMAKE_OPTIONS
+
+# CMake FetchContent puts ONNX's source in the build tree. Patch that copy
+# after configuration, before compilation; patching onnxruntime/cmake/external
+# does not affect the fetched source that the compiler actually sees.
+# Keep the existing deployment target: floating-point std::to_chars requires
+# macOS 13.3, while these libraries also support older macOS versions.
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    ONNX_PRINTER="$BUILD_DIR/_deps/onnx-src/onnx/defs/printer.cc"
+    if [ -f "$ONNX_PRINTER" ]; then
         python3 - "$ONNX_PRINTER" <<'PY'
 import re
 import sys
@@ -131,63 +179,19 @@ void PrintNumber(std::ostream& os, T value) {
     os.write(buf.data(), res.ptr - buf.data());
   }
 }'''
-    updated, count = pattern.subn(replacement, content, count=1)
+    updated, count = pattern.subn(lambda match: replacement, content, count=1)
     if count != 1:
-        raise SystemExit(f"could not patch ONNX printer: {path}")
+        raise SystemExit(f"could not patch fetched ONNX printer: {path}")
     with open(path, "w") as f:
         f.write(updated)
+    print(f"Patched fetched ONNX printer: {path}")
 PY
-        echo "✅ Patched ONNX printer for Apple deployment targets below macOS 13.3."
-      fi
+    else
+        echo "ERROR: fetched ONNX printer not found: $ONNX_PRINTER" >&2
+        exit 1
     fi
+fi
 
-      # The following if has been moved to CMakeLists.txt
-      # See also
-      # https://github.com/supertone-inc/onnxruntime-build/commit/0ed115ff1d26c3d1b5cb641634c277d190442c1e
-#     if [[ "$CMAKE_OPTIONS" =~ "-DCMAKE_OSX_ARCHITECTURES" ]]; then
-#       MLAS_CMAKE_FILE="cmake/onnxruntime_mlas.cmake"
-#
-#       cat <<'EOF' >> "$MLAS_CMAKE_FILE"
-# # --- PATCH: Export multi-arch MLAS targets for static builds ---
-# if(ONNXRUNTIME_MLAS_MULTI_ARCH AND NOT onnxruntime_BUILD_SHARED_LIB)
-#     if(TARGET onnxruntime_mlas_arm64)
-#         install(TARGETS onnxruntime_mlas_arm64
-#                 EXPORT ${PROJECT_NAME}Targets
-#                 ARCHIVE   DESTINATION ${CMAKE_INSTALL_LIBDIR}
-#                 LIBRARY   DESTINATION ${CMAKE_INSTALL_LIBDIR}
-#                 RUNTIME   DESTINATION ${CMAKE_INSTALL_BINDIR})
-#     endif()
-#     if(TARGET onnxruntime_mlas_x86_64)
-#         install(TARGETS onnxruntime_mlas_x86_64
-#                 EXPORT ${PROJECT_NAME}Targets
-#                 ARCHIVE   DESTINATION ${CMAKE_INSTALL_LIBDIR}
-#                 LIBRARY   DESTINATION ${CMAKE_INSTALL_LIBDIR}
-#                 RUNTIME   DESTINATION ${CMAKE_INSTALL_BINDIR})
-#     endif()
-# endif()
-# # --- END PATCH ---
-# EOF
-#
-#       echo "✅ Patched $MLAS_CMAKE_FILE to export multi-arch MLAS targets."
-#     fi
-    git diff .
-)
-
-echo "pwd: $PWD"
-ls -lh
-
-
-
-cmake \
-    -S $SOURCE_DIR \
-    -B $BUILD_DIR \
-    -D CMAKE_BUILD_TYPE=$CMAKE_BUILD_TYPE \
-    -D CMAKE_CONFIGURATION_TYPES=$CMAKE_BUILD_TYPE \
-    -D CMAKE_INSTALL_PREFIX=$OUTPUT_DIR \
-    -D ONNXRUNTIME_SOURCE_DIR=$(pwd)/$ONNXRUNTIME_SOURCE_DIR \
-    -D CXX11_ABI=$CXX11_ABI \
-    --compile-no-warning-as-error \
-    $CMAKE_OPTIONS
 cmake \
     --build $BUILD_DIR \
     --config $CMAKE_BUILD_TYPE \
