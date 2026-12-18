@@ -3,12 +3,18 @@ name: android-static
 on:
   push:
     branches:
-      - release-v1.31.0
+      - release-v1.32.0-2
   workflow_dispatch:
     inputs:
       version:
-        description: "Version information (e.g., 1.31.0)"
+        description: "Version information (e.g., 1.32.0)"
         required: true
+
+concurrency:
+  # A newer push supersedes the previous run of the same workflow and branch.
+  # Existing runs are left alone until a newer push arrives.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -16,7 +22,7 @@ permissions:
 env:
   ONNXRUNTIME_VERSION:
     |- # Enter release tag name or version name in workflow_dispatch. Appropriate version if not specified
-    ${{ github.event.release.tag_name || github.event.inputs.version || '1.31.0' }}
+    ${{ github.event.release.tag_name || github.event.inputs.version || '1.32.0' }}
 
 jobs:
   android-static:
@@ -38,17 +44,6 @@ jobs:
           distribution: 'temurin' # See 'Supported distributions' for available options
           java-version: '21'
 
-      - name: ccache
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          key: android-static-${{ env.ONNXRUNTIME_VERSION }}-${{ matrix.arch }}
-
-      # - uses: nttld/setup-ndk@v1
-      #   id: setup-ndk
-      #   with:
-      #     ndk-version: r22
-      #     add-to-path: false
-
       - name: Display NDK HOME
         shell: bash
         run: |
@@ -60,7 +55,6 @@ jobs:
           echo "ANDROID_NDK: $ANDROID_NDK"
 
       - name: Update ONNX Runtime
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         run: |
           echo $ONNXRUNTIME_VERSION > ONNXRUNTIME_VERSION
           git submodule update --init --depth=1 onnxruntime
@@ -69,7 +63,6 @@ jobs:
           git checkout v$ONNXRUNTIME_VERSION
 
       - name: Download protoc
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           # see ./cmake/deps.txt
@@ -91,13 +84,11 @@ jobs:
           ./bin/protoc --version
 
       - name: Set environment variable
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           echo "$GITHUB_WORKSPACE/bin"  >> "$GITHUB_PATH"
 
       - name: Display protoc info for ${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           protoc --version
@@ -109,7 +100,6 @@ jobs:
           echo $PWD
 
       - name: Install dependencies
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           python3 -m pip install cmake
@@ -118,8 +108,6 @@ jobs:
       - name: Build onnxruntime for android ${{ matrix.arch}}
         shell: bash
         run: |
-          export CMAKE_CXX_COMPILER_LAUNCHER=ccache
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
           cmake --version
 
           # For ndk 22

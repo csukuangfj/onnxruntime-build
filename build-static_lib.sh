@@ -9,13 +9,14 @@ OUTPUT_DIR=${OUTPUT_DIR:=output/static_lib}
 ONNXRUNTIME_SOURCE_DIR=${ONNXRUNTIME_SOURCE_DIR:=onnxruntime}
 ONNXRUNTIME_VERSION=${ONNXRUNTIME_VERSION:=$(cat ONNXRUNTIME_VERSION)}
 # 1 = C++11 libstdc++ ABI (stock gcc's default); 0 = old gcc4-compatible COW ABI
-# (Red Hat SCL devtoolset's default). Linux only. See static_lib/CMakeLists.txt.
-CXX11_ABI=${CXX11_ABI:=1}
+# (Red Hat SCL devtoolset's default); empty = do not touch the macro at all and
+# take the toolchain default. Linux only. See static_lib/CMakeLists.txt.
+CXX11_ABI=${CXX11_ABI:-}
 CMAKE_OPTIONS=$CMAKE_OPTIONS
 CMAKE_BUILD_OPTIONS=$CMAKE_BUILD_OPTIONS
 
 echo "CMAKE_BUILD_TYPE: $CMAKE_BUILD_TYPE"
-echo "CXX11_ABI: $CXX11_ABI"
+echo "CXX11_ABI: ${CXX11_ABI:-(toolchain default)}"
 echo "CMAKE_BUILD_OPTIONS: $CMAKE_BUILD_OPTIONS"
 
 case $(uname -s) in
@@ -118,6 +119,79 @@ cmake \
     -D CXX11_ABI=$CXX11_ABI \
     --compile-no-warning-as-error \
     $CMAKE_OPTIONS
+
+# CMake FetchContent puts ONNX's source in the build tree. Patch that copy
+# after configuration, before compilation; patching onnxruntime/cmake/external
+# does not affect the fetched source that the compiler actually sees.
+# Keep the existing deployment target: floating-point std::to_chars requires
+# macOS 13.3, while these libraries also support older macOS versions.
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    ONNX_PRINTER="$BUILD_DIR/_deps/onnx-src/onnx/defs/printer.cc"
+    if [ -f "$ONNX_PRINTER" ]; then
+        python3 - "$ONNX_PRINTER" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+with open(path) as f:
+    content = f.read()
+
+if "kHasFloatingPointToChars" not in content:
+    content = content.replace(
+        "#include <iomanip>\n",
+        "#include <iomanip>\n#include <limits>\n#include <locale>\n#include <sstream>\n",
+        1,
+    )
+    pattern = re.compile(
+        r"// Format numbers with std::to_chars: locale-independent and, for floating\n"
+        r"// point, the shortest form that round-trips through the parser\.\n"
+        r"template <typename T>\n"
+        r"void PrintNumber\(std::ostream& os, T value\) \{.*?\n\}",
+        re.DOTALL,
+    )
+    replacement = r'''// Apple's libc++ only provides floating-point to_chars from macOS 13.3
+#if defined(__APPLE__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && \
+    __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 130300
+constexpr bool kHasFloatingPointToChars = false;
+#else
+constexpr bool kHasFloatingPointToChars = true;
+#endif
+
+// Format numbers with std::to_chars where the deployment target provides it.
+// Older Apple platforms use a classic-locale stream with enough precision to
+// round-trip, avoiding libc++'s unavailable floating-point to_chars overload.
+template <typename T>
+void PrintNumber(std::ostream& os, T value) {
+  if constexpr (std::is_floating_point_v<T>) {
+    if (std::isnan(value)) {
+      os << (std::signbit(value) ? "-nan" : "nan");
+      return;
+    }
+  }
+  if constexpr (std::is_floating_point_v<T> && !kHasFloatingPointToChars) {
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << std::setprecision(std::numeric_limits<T>::max_digits10) << value;
+    os << stream.str();
+  } else {
+    std::array<char, 32> buf{};
+    const auto res = std::to_chars(buf.data(), buf.data() + buf.size(), value);
+    os.write(buf.data(), res.ptr - buf.data());
+  }
+}'''
+    updated, count = pattern.subn(lambda match: replacement, content, count=1)
+    if count != 1:
+        raise SystemExit(f"could not patch fetched ONNX printer: {path}")
+    with open(path, "w") as f:
+        f.write(updated)
+    print(f"Patched fetched ONNX printer: {path}")
+PY
+    else
+        echo "ERROR: fetched ONNX printer not found: $ONNX_PRINTER" >&2
+        exit 1
+    fi
+fi
+
 cmake \
     --build $BUILD_DIR \
     --config $CMAKE_BUILD_TYPE \

@@ -3,14 +3,20 @@ name: wasm-simd
 on:
   push:
     branches:
-      - release-v1.31.0
+      - release-v1.32.0-2
   workflow_dispatch:
     inputs:
       version:
-        description: "Version information (e.g., 1.31.0)"
+        description: "Version information (e.g., 1.32.0)"
         required: true
 
 # v1.23.2 requires emsdk 4.0.8
+
+concurrency:
+  # A newer push supersedes the previous run of the same workflow and branch.
+  # Existing runs are left alone until a newer push arrives.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -18,7 +24,7 @@ permissions:
 env:
   ONNXRUNTIME_VERSION:
     |- # Enter release tag name or version name in workflow_dispatch. Appropriate version if not specified
-    ${{ github.event.release.tag_name || github.event.inputs.version || '1.31.0' }}
+    ${{ github.event.release.tag_name || github.event.inputs.version || '1.32.0' }}
 
 jobs:
   linux:
@@ -33,21 +39,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Cache build result for ${{ env.ONNXRUNTIME_VERSION }}
-        id: cache-build-result
-        uses: actions/cache@v4
-        with:
-          path: onnxruntime-wasm-simd-${{ env.ONNXRUNTIME_VERSION }}
-          key: onnxruntime-wasm-simd-${{ env.ONNXRUNTIME_VERSION }}-cache-v1
-
-      - name: ccache
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          key: ${{ matrix.os }}-wasm-simd
-
       - name: Update ONNX Runtime
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         run: |
           echo $ONNXRUNTIME_VERSION > ONNXRUNTIME_VERSION
           git submodule update --init --depth=1 onnxruntime
@@ -56,7 +48,6 @@ jobs:
           git checkout v$ONNXRUNTIME_VERSION
 
       - name: Download protoc
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           # see ./cmake/deps.txt
@@ -79,13 +70,11 @@ jobs:
           ./bin/protoc --version
 
       - name: Set environment variable
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           echo "$GITHUB_WORKSPACE/bin"  >> "$GITHUB_PATH"
 
       - name: Display protoc info for ${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           protoc --version
@@ -97,7 +86,6 @@ jobs:
           echo $PWD
 
       - name: Install dependencies
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           sudo apt-get update
@@ -106,19 +94,14 @@ jobs:
           cmake --version
 
       - name: Build onnxruntime for wasm simd
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          export CMAKE_CXX_COMPILER_LAUNCHER=ccache
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
           cmake --version
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
 
           export BUILD_OPTIONS="--enable_wasm_simd"
           ./build-wasm-static_lib.sh
 
       - name: Collect result
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           ls -lh output/wasm-static_lib/Release
@@ -133,13 +116,11 @@ jobs:
           zip -r ${dst}.zip $dst/
 
       - uses: actions/upload-artifact@v4
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         with:
           name: onnxruntime-wasm-static_lib-simd-${ONNXRUNTIME_VERSION}
           path: onnxruntime-wasm-static_lib-simd-*
 
       - name: Upload v${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           file_glob: true
@@ -150,7 +131,6 @@ jobs:
           tag: v${{ env.ONNXRUNTIME_VERSION }}
 
       - name: Publish to huggingface
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         uses: nick-fields/retry@v2

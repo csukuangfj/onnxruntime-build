@@ -3,12 +3,18 @@ name: linux-glibc224
 on:
   push:
     branches:
-      - release-v1.31.0-2
+      - release-v1.32.0-2
   workflow_dispatch:
     inputs:
       version:
-        description: "Version information (e.g., 1.31.0)"
+        description: "Version information (e.g., 1.32.0)"
         required: true
+
+concurrency:
+  # A newer push supersedes the previous run of the same workflow and branch.
+  # Existing runs are left alone until a newer push arrives.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -16,7 +22,7 @@ permissions:
 env:
   ONNXRUNTIME_VERSION:
     |- # Enter release tag name or version name in workflow_dispatch. Appropriate version if not specified
-    ${{ github.event.release.tag_name || github.event.inputs.version || '1.31.0' }}
+    ${{ github.event.release.tag_name || github.event.inputs.version || '1.32.0' }}
 
 jobs:
   linux-glibc224:
@@ -26,21 +32,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
+        # One build, no -D_GLIBCXX_USE_CXX11_ABI passed: the toolchain default
+        # (C++11) is what consumers expect. The name still ends in -cxx11-abi
+        # because that is the ABI the artifact is.
         cxx11_abi: [0, 1]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Cache build result for ${{ env.ONNXRUNTIME_VERSION }}
-        id: cache-build-result
-        uses: actions/cache@v4
-        with:
-          path: onnxruntime-linux-x64-static_lib-${{ env.ONNXRUNTIME_VERSION }}-glibc2_24${{ matrix.cxx11_abi == 1 && '-cxx11-abi' || '' }}
-          key: onnxruntime-linux-x64-static_lib-${{ env.ONNXRUNTIME_VERSION }}-glibc2_24${{ matrix.cxx11_abi == 1 && '-cxx11-abi' || '' }}
-
       - name: Update ONNX Runtime
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         run: |
           echo $ONNXRUNTIME_VERSION > ONNXRUNTIME_VERSION
           git submodule update --init --depth=1 onnxruntime
@@ -49,7 +50,6 @@ jobs:
           git checkout v$ONNXRUNTIME_VERSION
 
       - name: Download protoc
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           # see ./cmake/deps.txt
@@ -71,13 +71,11 @@ jobs:
           ./bin/protoc --version
 
       - name: Set environment variable
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           echo "$GITHUB_WORKSPACE/bin"  >> "$GITHUB_PATH"
 
       - name: Display protoc info for ${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           protoc --version
@@ -89,7 +87,6 @@ jobs:
           echo $PWD
 
       - name: Build onnxruntime ${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         uses: addnab/docker-run-action@v3
         with:
             # Stock gcc 11 built from source on the glibc 2.24 manylinux_2_24
@@ -172,7 +169,6 @@ jobs:
               ls -lh $build_dir/static_lib
 
       - name: Collect result
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           ls -lh output/static_lib/
@@ -188,7 +184,6 @@ jobs:
           ls -lh $dst.zip
 
       - name: Check _GLIBCXX_USE_CXX11_ABI before upload
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -204,11 +199,10 @@ jobs:
           fi
           dir=${dirs[0]#./}
 
-          # The name must carry the -cxx11-abi marker if and only if the build
-          # is the C++11 ABI.
+          # The name must carry -cxx11-abi if and only if it is ABI 1.
           case "$dir" in
             *-cxx11-abi) name_abi=1 ;;
-            *)             name_abi=0 ;;
+            *)            name_abi=0 ;;
           esac
           if [ "$name_abi" != "$abi" ]; then
             echo "::error::artifact name '$dir' does not agree with CXX11_ABI=$abi"
@@ -246,7 +240,6 @@ jobs:
           echo "OK: $dir is _GLIBCXX_USE_CXX11_ABI=$abi"
 
       - name: Upload v${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           file_glob: true
@@ -257,7 +250,6 @@ jobs:
           tag: v${{ env.ONNXRUNTIME_VERSION }}
 
       - name: Publish to huggingface
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         uses: nick-fields/retry@v2
@@ -292,7 +284,6 @@ jobs:
             git push https://csukuangfj2:$HF_TOKEN@huggingface.co/csukuangfj2/onnxruntime-libs main
 
       - uses: actions/upload-artifact@v4
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         with:
           name: onnxruntime-linux-x64-static_lib-${{ env.ONNXRUNTIME_VERSION }}-glibc2_24${{ matrix.cxx11_abi == 1 && '-cxx11-abi' || '' }}
           path: onnxruntime-linux-x64-static_lib*

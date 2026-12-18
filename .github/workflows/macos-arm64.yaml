@@ -3,12 +3,18 @@ name: macos-arm64
 on:
   push:
     branches:
-      - release-v1.31.0
+      - release-v1.32.0-2
   workflow_dispatch:
     inputs:
       version:
-        description: "Version information (e.g., 1.31.0)"
+        description: "Version information (e.g., 1.32.0)"
         required: true
+
+concurrency:
+  # A newer push supersedes the previous run of the same workflow and branch.
+  # Existing runs are left alone until a newer push arrives.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -16,7 +22,7 @@ permissions:
 env:
   ONNXRUNTIME_VERSION:
     |- # Enter release tag name or version name in workflow_dispatch. Appropriate version if not specified
-    ${{ github.event.release.tag_name || github.event.inputs.version || '1.31.0' }}
+    ${{ github.event.release.tag_name || github.event.inputs.version || '1.32.0' }}
 
 jobs:
   macos_arm64:
@@ -37,21 +43,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Cache build result for ${{ env.ONNXRUNTIME_VERSION }}
-        id: cache-build-result
-        uses: actions/cache@v4
-        with:
-          path: onnxruntime-osx-arm64-${{ env.ONNXRUNTIME_VERSION }}
-          key: onnxruntime-osx-arm64-${{ env.ONNXRUNTIME_VERSION }}-cache-v1
-
-      - name: ccache
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          key: ${{ matrix.os }}-arm64
-
       - name: Update ONNX Runtime
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         run: |
           echo $ONNXRUNTIME_VERSION > ONNXRUNTIME_VERSION
           git submodule update --init --depth=1 onnxruntime
@@ -60,7 +52,6 @@ jobs:
           git checkout v$ONNXRUNTIME_VERSION
 
       - name: Download protoc
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           # see ./cmake/deps.txt
@@ -82,13 +73,11 @@ jobs:
           ./bin/protoc --version
 
       - name: Set environment variable
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           echo "$GITHUB_WORKSPACE/bin"  >> "$GITHUB_PATH"
 
       - name: Display protoc info for ${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           protoc --version
@@ -100,25 +89,19 @@ jobs:
           echo $PWD
 
       - name: Install dependencies
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           cmake --version
 
       - name: Build onnxruntime for macOS arm64
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          export CMAKE_CXX_COMPILER_LAUNCHER=ccache
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
           cmake --version
-          export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
 
           export CMAKE_OPTIONS="-Donnxruntime_USE_COREML=OFF -DCMAKE_OSX_ARCHITECTURES='arm64' --compile-no-warning-as-error -Donnxruntime_BUILD_UNIT_TESTS=OFF -DONNX_CUSTOM_PROTOC_EXECUTABLE=$GITHUB_WORKSPACE/bin/protoc"
           ./build-static_lib.sh
 
       - name: Collect result
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           ls -lh output/static_lib/
@@ -136,7 +119,6 @@ jobs:
           ls -lh $dst.zip
 
       - name: Verify deployment target
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         shell: bash
         run: |
           dst=onnxruntime-osx-arm64-static_lib-${ONNXRUNTIME_VERSION}
@@ -163,8 +145,20 @@ jobs:
             exit 1
           fi
 
+      - name: Verify arm64 cpuinfo support
+        shell: bash
+        run: |
+          set -euo pipefail
+          dst=onnxruntime-osx-arm64-static_lib-${ONNXRUNTIME_VERSION}
+          lib=$dst/lib/libonnxruntime.a
+          cpuinfo_count=$(nm "$lib" 2>/dev/null | grep -c cpuinfo_initialize || true)
+          dotprod_count=$(strings "$lib" | grep -c hw.optional.arm.FEAT_DotProd || true)
+          echo "cpuinfo_initialize count: $cpuinfo_count"
+          echo "hw.optional.arm.FEAT_DotProd count: $dotprod_count"
+          test "$cpuinfo_count" -gt 0
+          test "$dotprod_count" -gt 0
+
       - name: Upload v${{ env.ONNXRUNTIME_VERSION }}
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           file_glob: true
@@ -175,7 +169,6 @@ jobs:
           tag: v${{ env.ONNXRUNTIME_VERSION }}
 
       - name: Publish to huggingface
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         uses: nick-fields/retry@v2
@@ -209,7 +202,6 @@ jobs:
             git push https://csukuangfj2:$HF_TOKEN@huggingface.co/csukuangfj2/onnxruntime-libs main
 
       - uses: actions/upload-artifact@v4
-        if: steps.cache-build-result.outputs.cache-hit != 'true'
         with:
           name: onnxruntime-osx-arm64-static_lib-${{ env.ONNXRUNTIME_VERSION }}
           path: onnxruntime-osx-arm64-static_lib*

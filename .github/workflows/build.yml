@@ -9,9 +9,15 @@ on:
         type: string
   push:
     branches:
-      - release-v1.31.0
+      - release-v1.32.0-2
     tags:
       - v*.*.*
+
+concurrency:
+  # A newer push supersedes the previous run of the same workflow and branch.
+  # Existing runs are left alone until a newer push arrives.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
