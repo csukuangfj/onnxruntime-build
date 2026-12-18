@@ -129,20 +129,29 @@ jobs:
           timeout_seconds: 200
           shell: bash
           command: |
-            set -euo pipefail
             git config --global user.email "csukuangfj@gmail.com"
             git config --global user.name "Fangjun Kuang"
+
+            rm -rf huggingface
             export GIT_LFS_SKIP_SMUDGE=1
             export GIT_CLONE_PROTECTION_ACTIVE=false
+
+            ls -lh
+
             git clone https://huggingface.co/csukuangfj2/onnxruntime-libs huggingface
             cd huggingface
             git pull
-            name="onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}.zip"
-            mkdir -p "${ONNXRUNTIME_VERSION}"
-            cp -v "../$name" "${ONNXRUNTIME_VERSION}/"
+
+            name=onnxruntime-osx-universal2-static_lib-${ONNXRUNTIME_VERSION}.zip
+            version=${{ env.ONNXRUNTIME_VERSION }}
+            mkdir -p $version
+
+            cp -v ../$name ./$version/
+
+            git status
             git add .
             git commit -m "add $name"
-            git push https://*********************@huggingface.co/csukuangfj2/onnxruntime-libs main
+            git push https://csukuangfj2:$HF_TOKEN@huggingface.co/csukuangfj2/onnxruntime-libs main
 
       - uses: actions/upload-artifact@v4
         with:
