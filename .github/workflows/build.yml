@@ -9,7 +9,7 @@ on:
         type: string
   push:
     branches:
-      - release-v1.31.0
+      - release-v1.32.0
     tags:
       - v*.*.*
 
