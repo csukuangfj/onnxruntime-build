@@ -12,6 +12,12 @@ on:
 
 # v1.23.2 requires emsdk 4.0.8
 
+concurrency:
+  # A newer push supersedes the previous run of the same workflow and branch.
+  # Existing runs are left alone until a newer push arrives.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
